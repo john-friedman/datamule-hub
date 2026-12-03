@@ -30,6 +30,29 @@ def _get_dataset_url(dataset, api_key=None):
 
 
 def _transfer_dataset(client, bucket, dataset, prefix=None, retry_errors=3, api_key=None):
+    from ...v3.datasets.partitioned import dataset_name, get_paths, billing as header_billing, sum_billing
+    if dataset_name(dataset):
+        listing = get_paths(dataset, api_key)
+        bills = [listing["billing"]]
+        total = 0
+        try:
+            for object_key in listing["paths"]:
+                key = f"{prefix.rstrip('/')}/{object_key}" if prefix else object_key
+                for attempt in range(retry_errors + 1):
+                    try:
+                        url = f"{listing['download_base']}/{object_key}"
+                        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity"})
+                        with urllib.request.urlopen(request) as response:
+                            bills.append(header_billing(response.headers))
+                            total += _upload_response(bucket, key, response, url)
+                        break
+                    except Exception:
+                        if attempt == retry_errors:
+                            raise
+            return {"success": True, "dataset": dataset, "size_bytes": total, "billing": sum_billing(bills)}
+        except Exception as exc:
+            return {"success": False, "dataset": dataset, "error": str(exc)}
+
     download_url, size_gb, billing, object_key = _get_dataset_url(dataset, api_key=api_key)
 
     key = object_key.strip("/") or f"{dataset}.download"

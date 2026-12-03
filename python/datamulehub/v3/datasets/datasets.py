@@ -519,8 +519,12 @@ def _download_standardized_text(year, filename, api_key, chunk_size, from_storag
 
 
 def download(dataset, filename=None, api_key=None, chunk_size=1024 * 1024, from_storage="both", accession=None, year=None):
+    from .partitioned import dataset_name, download_folder
     if from_storage not in ("both", "daily", "delta"):
         raise ValueError("from_storage must be 'both', 'daily', or 'delta'")
+
+    if dataset_name(dataset) is not None:
+        return download_folder(dataset, filename, api_key, chunk_size, from_storage, accession, year)
 
     if str(dataset).strip().strip("/").lower().replace("-", "_") == "standardized_text":
         if year is not None:

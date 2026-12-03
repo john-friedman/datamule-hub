@@ -1,6 +1,6 @@
 {
   "name": "datamulehub",
-  "version": "0.2.26",
+  "version": "0.2.27",
   "description": "TypeScript client for Datamule cloud APIs",
   "repository": {
     "type": "git",

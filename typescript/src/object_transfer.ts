@@ -1,6 +1,8 @@
+import { dataset_name } from './partitioned.js';
+import { get_api_key } from './core.js';
 import { AwsClient } from 'aws4fetch';
 import { bytes, checked_fetch, chunks, is_node, node_fs, node_module, object, parallel, parse_json, request_signal, save, sleep } from './core.js';
-import { get_link, resolve_path } from './datasets.js';
+import { get_link, get_paths, resolve_path } from './datasets.js';
 import { filings } from './sec_filings_lookup.js';
 import { SGML_BASE_URL, TAR_BASE_URL } from './sec_filings_archive.js';
 import { sized } from './io.js';
@@ -33,7 +35,7 @@ export interface TransferOptions extends FilingFilters, OutputOptions {
 export interface TransferFailure { key: string; error: string }
 export interface TransferResult { total: number; successful: number; size_bytes: number; failed: TransferFailure[] }
 
-interface TransferItem { key: string; url?: string; path?: string }
+interface TransferItem { key: string; url?: string; path?: string; authenticated?: boolean }
 type Upload = (key: string, body: ByteStream, size: number | undefined, content_type: string, source_url: string) => Promise<number>;
 
 function escape_xml(value: string): string {
@@ -227,7 +229,7 @@ async function transfer(items: AsyncIterable<TransferItem> | Iterable<TransferIt
       let body: ByteStream | undefined;
       try {
         const url = item.url ?? (await get_link(item.path!, options)).download_url;
-        const response = await checked_fetch(url, { headers: { 'Accept-Encoding': 'identity' } }, options);
+        const response = await checked_fetch(url, { headers: { 'Accept-Encoding': 'identity', ...(item.authenticated ? { Authorization: `Bearer ${get_api_key(options.api_key)}` } : {}) } }, options);
         if (!response.body) throw new Error('Empty transfer source response.');
         const length = response.headers.get('content-length');
         const size = length === null || response.headers.has('content-encoding') ? undefined : Number(length);
@@ -283,19 +285,24 @@ export function transfer_xbrl_archive_gcs(credentials: GCSCredentials | GCSArchi
 
 export interface S3DatasetOptions extends S3ArchiveOptions { datasets: readonly string[] }
 export interface GCSDatasetOptions extends GCSArchiveOptions { datasets: readonly string[] }
-function dataset_items(datasets: readonly string[]): TransferItem[] {
+async function* dataset_items(datasets: readonly string[], options: TransferOptions): AsyncGenerator<TransferItem> {
   if (!Array.isArray(datasets) || !datasets.length) throw new TypeError('datasets must be a non-empty array.');
-  return datasets.map(dataset => { const path = resolve_path(dataset); return { key: path, path }; });
+  for (const dataset of datasets) {
+    if (dataset_name(dataset)) {
+      const listing = await get_paths(dataset, options);
+      for (const key of listing.paths) yield { key, url: `${listing.download_base}/${key}`, authenticated: true };
+    } else { const path = resolve_path(dataset); yield { key: path, path }; }
+  }
 }
 export function transfer_dataset_s3(options: S3DatasetOptions): Promise<TransferResult>;
 export function transfer_dataset_s3(datasets: readonly string[], credentials: S3Credentials, options?: TransferOptions): Promise<TransferResult>;
 export function transfer_dataset_s3(datasets: readonly string[] | S3DatasetOptions, credentials?: S3Credentials, options: TransferOptions = {}): Promise<TransferResult> {
   const config = Array.isArray(datasets) ? { ...options, datasets, s3_credentials: credentials! } : datasets as S3DatasetOptions;
-  return transfer(dataset_items(config.datasets), s3_upload(config.s3_credentials, config), config, true);
+  return transfer(dataset_items(config.datasets, config), s3_upload(config.s3_credentials, config), config, true);
 }
 export function transfer_dataset_gcs(options: GCSDatasetOptions): Promise<TransferResult>;
 export function transfer_dataset_gcs(datasets: readonly string[], credentials: GCSCredentials, options?: TransferOptions): Promise<TransferResult>;
 export function transfer_dataset_gcs(datasets: readonly string[] | GCSDatasetOptions, credentials?: GCSCredentials, options: TransferOptions = {}): Promise<TransferResult> {
   const config = Array.isArray(datasets) ? { ...options, datasets, gcs_credentials: credentials! } : datasets as GCSDatasetOptions;
-  return transfer(dataset_items(config.datasets), gcs_upload(config.gcs_credentials, config), config, true);
+  return transfer(dataset_items(config.datasets, config), gcs_upload(config.gcs_credentials, config), config, true);
 }

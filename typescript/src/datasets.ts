@@ -1,3 +1,5 @@
+import { dataset_name, download_partitioned } from './partitioned.js';
+export { get_paths } from './partitioned.js';
 import { api_json, ApiError, billing_result, checked_fetch, log_billing, object, parallel, require_output, save, sleep } from './core.js';
 import { DOCUMENT_TYPES_BY_TABLE } from './document_types.js';
 import { fetch_body } from './sec_filings_archive.js';
@@ -44,10 +46,12 @@ export interface DownloadOptions extends RequestOptions, OutputOptions, ParquetO
   from_storage?: 'both' | 'daily' | 'delta';
   accession?: readonly Accession[];
   max_workers?: number;
+  year?: number;
 }
 export interface DatasetResult extends FileResult {
   object_key: string | null;
   object_keys?: string[];
+  files?: string[];
   accession?: string[];
   missing_accessions?: string[];
 }
@@ -59,6 +63,7 @@ function table_name(path: string): string | undefined {
 
 function source_key(table: string | undefined, date: string, accession: Accession): string {
   const number = format_accession(accession);
+  if (table === "standardized_text") return `sec-filings/standardized_text/doc2struct/${date}/${number}.parquet`;
   return table ? `sec-filings/${METADATA_TABLES.includes(table) ? 'metadata' : 'xml2tables'}/${date}/${table}/${number}.parquet` : `sec-filings/simple_xbrl/${date}/${number}.parquet`;
 }
 
@@ -68,14 +73,14 @@ function eastern_parts(value: Date): { date: string; hour: number } {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
 }
 
-function last_delta_date(now: Date): Date {
+export function last_delta_date(now: Date): Date {
   const current = eastern_parts(now);
   const last = new Date(`${current.date}T00:00:00Z`);
   if (current.hour < 6) last.setUTCDate(last.getUTCDate() - 1);
   return last;
 }
 
-function delta_dates(last_modified: number, now: Date): string[] {
+export function delta_dates(last_modified: number, now: Date): string[] {
   // Each overnight snapshot contains all filing days before its Eastern publication date.
   const first = eastern_parts(new Date(last_modified * 1000)).date;
   const last = last_delta_date(now);
@@ -86,9 +91,9 @@ function delta_dates(last_modified: number, now: Date): string[] {
   return dates;
 }
 
-async function candidates(table: string | undefined, dates: string[], accessions: string[] | undefined, options: DownloadOptions): Promise<Set<string>> {
-  const filters = table ? METADATA_TABLES.includes(table) ? {} : { document_type: DOCUMENT_TYPES_BY_TABLE[table] } : { contains_xbrl: true };
-  if (table && !METADATA_TABLES.includes(table) && !DOCUMENT_TYPES_BY_TABLE[table]) throw new Error(`Unknown XML table: ${table}`);
+export async function candidates(table: string | undefined, dates: string[], accessions: string[] | undefined, options: DownloadOptions): Promise<Set<string>> {
+  const filters = table === "standardized_text" ? {} : table ? METADATA_TABLES.includes(table) ? {} : { document_type: DOCUMENT_TYPES_BY_TABLE[table] } : { contains_xbrl: true };
+  if (table && table !== "standardized_text" && !METADATA_TABLES.includes(table) && !DOCUMENT_TYPES_BY_TABLE[table]) throw new Error(`Unknown XML table: ${table}`);
   const result = new Set<string>();
   for (const date of accessions ? [undefined] : dates) {
     if (date && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) continue;
@@ -99,7 +104,7 @@ async function candidates(table: string | undefined, dates: string[], accessions
   return result;
 }
 
-async function delta_link(path: string, options: DownloadOptions): Promise<DownloadLink | undefined> {
+export async function delta_link(path: string, options: DownloadOptions): Promise<DownloadLink | undefined> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await get_link(path, { ...options, timeout: options.timeout ?? 30 }); }
     catch (error) {
@@ -113,12 +118,13 @@ async function delta_link(path: string, options: DownloadOptions): Promise<Downl
   console.info(`[datamulehub] Dataset object unavailable; skipping: ${path}`);
 }
 
-async function as_source(link: DownloadLink, options: DownloadOptions, key?: string): Promise<ParquetSource> {
+export async function as_source(link: DownloadLink, options: DownloadOptions, key?: string): Promise<ParquetSource> {
   return parquet_source(await remote_file(link.download_url, link.size_bytes, options), key);
 }
 
 export async function download(dataset: string, options: DownloadOptions = {}): Promise<DatasetResult> {
   require_output(options);
+  if (dataset_name(dataset)) return download_partitioned(dataset, options);
   const mode = options.from_storage ?? 'both';
   if (!['both', 'daily', 'delta'].includes(mode)) throw new TypeError('from_storage must be both, daily, or delta.');
   const path = resolve_path(dataset), table = table_name(path);

@@ -29,6 +29,32 @@ async def _get_dataset_url(session, dataset, api_key=None):
 
 
 async def _transfer_dataset(session, s3_client, semaphore, dataset, bucket, prefix=None, retry_errors=3, multipart_threshold_mb=100, chunk_size_mb=8, api_key=None):
+    from ...v3.datasets.partitioned import dataset_name, get_paths, billing as header_billing, sum_billing
+    if dataset_name(dataset):
+        from .archive_transfer import _upload_response
+        listing = await asyncio.to_thread(get_paths, dataset, api_key)
+        bills = [listing["billing"]]
+        total = 0
+        try:
+            for object_key in listing["paths"]:
+                key = f"{prefix.rstrip('/')}/{object_key}" if prefix else object_key
+                async with semaphore:
+                    for attempt in range(retry_errors + 1):
+                        try:
+                            url = f"{listing['download_base']}/{object_key}"
+                            async with session.get(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity"}) as response:
+                                response.raise_for_status()
+                                bills.append(header_billing(response.headers))
+                                total += await _upload_response(response, s3_client, bucket, key, url)
+                            break
+                        except Exception:
+                            if attempt == retry_errors:
+                                raise
+                            await asyncio.sleep(2 ** attempt)
+            return {"success": True, "dataset": dataset, "size_bytes": total, "billing": sum_billing(bills)}
+        except Exception as exc:
+            return {"success": False, "dataset": dataset, "error": str(exc)}
+
     download_url, size_gb, billing, object_key = await _get_dataset_url(session, dataset, api_key=api_key)
 
     key = object_key.strip("/") or f"{dataset}.download"
