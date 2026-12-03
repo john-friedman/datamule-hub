@@ -47,6 +47,7 @@ export interface DownloadOptions extends RequestOptions, OutputOptions, ParquetO
   accession?: readonly Accession[];
   max_workers?: number;
   year?: number;
+  month?: number;
 }
 export interface DatasetResult extends FileResult {
   object_key: string | null;
@@ -125,6 +126,7 @@ export async function as_source(link: DownloadLink, options: DownloadOptions, ke
 export async function download(dataset: string, options: DownloadOptions = {}): Promise<DatasetResult> {
   require_output(options);
   if (dataset_name(dataset)) return download_partitioned(dataset, options);
+  if (options.year !== undefined || options.month !== undefined) throw new TypeError('year/month selection requires a partitioned dataset.');
   const mode = options.from_storage ?? 'both';
   if (!['both', 'daily', 'delta'].includes(mode)) throw new TypeError('from_storage must be both, daily, or delta.');
   const path = resolve_path(dataset), table = table_name(path);

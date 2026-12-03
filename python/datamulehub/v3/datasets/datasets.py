@@ -69,7 +69,7 @@ def resolve_path(dataset, year=None):
             raise ValueError("year is required for a single standardized_text download link")
         return f"{STANDARDIZED_TEXT_PREFIX}{_standardized_text_year(year)}.parquet"
     if year is not None:
-        raise ValueError("year is only supported for standardized_text")
+        raise ValueError("year/month selection requires a partitioned dataset")
     if key in DATASET_PATH_MAP:
         return DATASET_PATH_MAP[key]
 
@@ -518,20 +518,22 @@ def _download_standardized_text(year, filename, api_key, chunk_size, from_storag
     return {"files": [result["filename"] for result in results], "results": results, "cost": sum(result["cost"] for result in results)}
 
 
-def download(dataset, filename=None, api_key=None, chunk_size=1024 * 1024, from_storage="both", accession=None, year=None):
+def download(dataset, filename=None, api_key=None, chunk_size=1024 * 1024, from_storage="both", accession=None, year=None, month=None):
     from .partitioned import dataset_name, download_folder
     if from_storage not in ("both", "daily", "delta"):
         raise ValueError("from_storage must be 'both', 'daily', or 'delta'")
 
     if dataset_name(dataset) is not None:
-        return download_folder(dataset, filename, api_key, chunk_size, from_storage, accession, year)
+        return download_folder(dataset, filename, api_key, chunk_size, from_storage, accession, year, month)
 
+    if month is not None:
+        raise ValueError("year/month selection requires a partitioned dataset")
     if str(dataset).strip().strip("/").lower().replace("-", "_") == "standardized_text":
         if year is not None:
             year = _standardized_text_year(year)
         return _download_standardized_text(year, filename, api_key, chunk_size, from_storage, accession)
     if year is not None:
-        raise ValueError("year is only supported for standardized_text")
+        raise ValueError("year/month selection requires a partitioned dataset")
     object_key = resolve_path(dataset)
     table = _xml_table_name(object_key) or _metadata_table_name(object_key)
     if accession is not None:

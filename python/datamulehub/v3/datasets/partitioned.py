@@ -44,21 +44,40 @@ def sum_billing(bills):
     return result
 
 
-def get_paths(dataset, api_key=None, year=None):
+def selection(year=None, month=None):
+    if month is not None and year is None:
+        raise ValueError("month requires year")
+    if year is not None:
+        year = old._standardized_text_year(year)
+    if month is not None:
+        if isinstance(month, bool) or not str(month).isdigit() or not 1 <= int(month) <= 12:
+            raise ValueError("month must be an integer between 1 and 12")
+        month = int(month)
+    return year, month
+
+
+def period_prefix(year, month):
+    return str(year) + (f"/{month:02d}" if month is not None else "") if year is not None else ""
+
+
+def get_paths(dataset, api_key=None, year=None, month=None):
     name = dataset_name(dataset)
     if name is None:
         raise ValueError("This dataset does not use monthly partitions.")
+    year, month = selection(year, month)
+    period = period_prefix(year, month)
     body = {"dataset": name}
     if year is not None:
         body["year"] = old._standardized_text_year(year)
-    request = urllib.request.Request(f"{old.API_BASE_URL}/v3/get-dataset-paths", data=json.dumps(body).encode(), headers={"Authorization": f"Bearer {old.get_api_key(api_key)}", "Content-Type": "application/json"})
+    request = urllib.request.Request(f"{old.API_BASE_URL}/v3/get-dataset-paths", data=json.dumps(body).encode(), headers={"Authorization": f"Bearer {old.get_api_key(api_key)}", "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "datamule-hub"})
     try:
         with old._urlopen(request) as response:
             paths = json.load(response)["paths"]
             prefix = f"datasets2/{name}/"
             if not isinstance(paths, list) or any(not isinstance(p, str) or not p.startswith(prefix) or not FILE.fullmatch(p[len(prefix):]) or "/filing-" in p for p in paths) or len(set(paths)) != len(paths):
                 raise ValueError("Invalid dataset paths response.")
-            base = response.headers.get("X-Dataset-Download-Base", "https://datasets.datamule.xyz").rstrip("/")
+            paths = [path for path in paths if path[len(prefix):].startswith(period + "/")] if period else paths
+            base = response.headers.get("X-Dataset-Download-Base", "https://api.datamule.xyz/v3/dataset-download").rstrip("/")
             parsed = urllib.parse.urlsplit(base)
             if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
                 raise ValueError("Invalid dataset download origin.")
@@ -72,26 +91,35 @@ def key_month(key):
     return date[:7].replace("-", "/")
 
 
-def download_folder(dataset, filename, api_key, chunk_size, from_storage, accession, year):
+def download_folder(dataset, filename, api_key, chunk_size, from_storage, accession, year, month=None):
     import pyarrow.parquet as pq
     name = dataset_name(dataset)
-    if year is not None:
-        if name != "standardized_text/doc2struct":
-            raise ValueError("year is only supported for standardized_text")
-        year = old._standardized_text_year(year)
+    year, month = selection(year, month)
+    period = period_prefix(year, month)
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
-    root = Path(filename or (name.replace("/", "_") + (f"-{year}" if year else ""))).resolve()
+    root = Path(filename or (name.replace("/", "_") + ("-" + period.replace("/", "-") if period else "")))
     root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve(strict=True)
     table = "standardized_text" if name.startswith("standardized_text/") else None if name == "simple_xbrl" else name.split("/")[1]
     if accession is not None and from_storage == "daily":
         raise ValueError("accession downloads require per-filing storage.")
     bills, wanted, local = [], set(), []
     def destination(relative):
-        path = root / relative
-        if not path.resolve().is_relative_to(root):
-            raise ValueError("Dataset output escapes its directory.")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not FILE.fullmatch(relative):
+            raise ValueError("Invalid dataset output path.")
+        parent = root
+        # Resolve existing directories, not a missing filename while another
+        # thread creates its parent (Windows can retain a different path prefix).
+        for name in Path(relative).parts[:-1]:
+            directory = parent / name
+            directory.mkdir(exist_ok=True)
+            parent = directory.resolve(strict=True)
+            if not parent.is_relative_to(root):
+                raise ValueError("Dataset output escapes its directory.")
+        path = parent / Path(relative).name
+        if path.is_symlink():
+            raise ValueError("Dataset output cannot be a symlink.")
         return path
     def fetch(item):
         key, listing = item
@@ -103,7 +131,7 @@ def download_folder(dataset, filename, api_key, chunk_size, from_storage, access
                 return target, {}
             except Exception:
                 pass
-        request = urllib.request.Request(f"{listing['download_base']}/{key}", headers={"Authorization": f"Bearer {old.get_api_key(api_key)}", "Accept-Encoding": "identity"})
+        request = urllib.request.Request(f"{listing['download_base']}/{key}", headers={"Authorization": f"Bearer {old.get_api_key(api_key)}", "Accept-Encoding": "identity", "User-Agent": "datamule-hub"})
         temporary = None
         try:
             with old._urlopen(request) as response, tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
@@ -128,7 +156,7 @@ def download_folder(dataset, filename, api_key, chunk_size, from_storage, access
     listing = None
     if from_storage != "delta" and accession is None:
         for attempt in range(3):
-            listing = get_paths(dataset, api_key, year)
+            listing = get_paths(dataset, api_key, year, month)
             bills.append(listing["billing"])
             try:
                 with ThreadPoolExecutor(max_workers=16) as executor:
@@ -146,9 +174,10 @@ def download_folder(dataset, filename, api_key, chunk_size, from_storage, access
     elif from_storage != "daily":
         now = datetime.now(old.EASTERN)
         dates = old._delta_filing_dates(listing["as_of"], now) if listing else [old._last_delta_filing_date(now).isoformat()]
+        dates = [date for date in dates if date.replace("-", "/").startswith(period + "/")] if period else dates
         candidates = old._delta_keys_for_dates(table, dates, api_key)
-    if year is not None:
-        candidates = {key for key in candidates if key_month(key).startswith(str(year))}
+    if period:
+        candidates = {key for key in candidates if (key_month(key) + "/").startswith(period + "/")}
     downloaded = []
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         additions, links = old._download_delta_files(candidates, temporary, api_key, chunk_size)
@@ -163,10 +192,8 @@ def download_folder(dataset, filename, api_key, chunk_size, from_storage, access
     # Only remove our retired files after every replacement is downloaded.
     for path in root.glob("*/*/*.parquet"):
         relative = path.relative_to(root).as_posix()
-        if FILE.fullmatch(relative) and (year is None or relative.startswith(f"{year}/")) and path not in wanted:
-            if not path.resolve().is_relative_to(root):
-                raise ValueError("Refusing to remove a file outside the dataset directory.")
-            path.unlink()
+        if FILE.fullmatch(relative) and (not period or relative.startswith(period + "/")) and path not in wanted:
+            destination(relative).unlink()
     total = sum(path.stat().st_size for path in wanted)
     cost = sum(b.get("total_charge", 0) or 0 for b in bills)
     minimum = lambda field: min((b[field] for b in bills if b.get(field) is not None), default=None)

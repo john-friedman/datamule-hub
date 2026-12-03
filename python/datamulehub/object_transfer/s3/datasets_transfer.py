@@ -42,7 +42,7 @@ async def _transfer_dataset(session, s3_client, semaphore, dataset, bucket, pref
                     for attempt in range(retry_errors + 1):
                         try:
                             url = f"{listing['download_base']}/{object_key}"
-                            async with session.get(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity"}) as response:
+                            async with session.get(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity", "User-Agent": "datamule-hub"}) as response:
                                 response.raise_for_status()
                                 bills.append(header_billing(response.headers))
                                 total += await _upload_response(response, s3_client, bucket, key, url)

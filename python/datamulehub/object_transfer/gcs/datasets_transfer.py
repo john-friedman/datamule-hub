@@ -41,7 +41,7 @@ def _transfer_dataset(client, bucket, dataset, prefix=None, retry_errors=3, api_
                 for attempt in range(retry_errors + 1):
                     try:
                         url = f"{listing['download_base']}/{object_key}"
-                        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity"})
+                        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {get_api_key(api_key)}", "Accept-Encoding": "identity", "User-Agent": "datamule-hub"})
                         with urllib.request.urlopen(request) as response:
                             bills.append(header_billing(response.headers))
                             total += _upload_response(bucket, key, response, url)

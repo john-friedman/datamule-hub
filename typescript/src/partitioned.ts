@@ -26,18 +26,24 @@ export function header_billing(headers: Headers): Billing {
   }
   return result;
 }
-export async function get_paths(dataset: string, options: RequestOptions & { year?: number } = {}) {
+function selection(options: { year?: number; month?: number }): string {
+  if (options.year !== undefined && (!Number.isInteger(options.year) || options.year < 1993 || options.year > new Date().getUTCFullYear())) throw new TypeError('year must be a valid filing year.');
+  if (options.month !== undefined && (options.year === undefined || !Number.isInteger(options.month) || options.month < 1 || options.month > 12)) throw new TypeError('month requires year and an integer between 1 and 12.');
+  return options.year === undefined ? '' : String(options.year) + (options.month === undefined ? '' : `/${String(options.month).padStart(2, '0')}`);
+}
+export async function get_paths(dataset: string, options: RequestOptions & { year?: number; month?: number } = {}) {
   const name = dataset_name(dataset);
   if (!name) throw new TypeError('This dataset does not use monthly partitions.');
+  const period = selection(options);
   const response = await api_response('/v3/get-dataset-paths', options, { dataset: name, ...(options.year === undefined ? {} : { year: options.year }) });
   const data = await response.json() as { paths?: unknown };
   const prefix = `datasets2/${name}/`;
   if (!Array.isArray(data.paths) || data.paths.some((key: unknown) => typeof key !== 'string' || !key.startsWith(prefix) || !file_pattern.test(key.slice(prefix.length)) || key.includes('/filing-')) || new Set(data.paths).size !== data.paths.length) throw new Error('Invalid dataset paths.');
-  const base = new URL(response.headers.get('X-Dataset-Download-Base') ?? 'https://datasets.datamule.xyz');
+  const base = new URL(response.headers.get('X-Dataset-Download-Base') ?? 'https://api.datamule.xyz/v3/dataset-download');
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) throw new Error('Invalid dataset download origin.');
   const as_of = Number(response.headers.get('X-Dataset-As-Of'));
   if (!response.headers.has('X-Dataset-As-Of') || !Number.isSafeInteger(as_of) || as_of < 0) throw new Error('Dataset timestamp is missing.');
-  return { paths: data.paths as string[], download_base: base.href.replace(/\/$/, ''), as_of, billing: header_billing(response.headers) };
+  return { paths: (data.paths as string[]).filter(key => !period || key.slice(prefix.length).startsWith(period + "/")), download_base: base.href.replace(/\/$/, ''), as_of, billing: header_billing(response.headers) };
 }
 function key_month(key: string): string {
   const date = key.split('/')[key.startsWith('sec-filings/standardized_text/') ? 3 : 2]!;
@@ -47,9 +53,9 @@ export async function download_partitioned(dataset: string, options: DownloadOpt
   const name = dataset_name(dataset)!;
   const mode = options.from_storage ?? 'both';
   if (!['daily', 'delta', 'both'].includes(mode)) throw new TypeError('Invalid from_storage.');
-  if (options.year !== undefined && (name !== 'standardized_text/doc2struct' || !Number.isInteger(options.year) || options.year < 1993 || options.year > new Date().getUTCFullYear())) throw new TypeError('year requires standardized_text and a valid filing year.');
+  const period = selection(options);
   if (options.accession && mode === 'daily') throw new TypeError('accession requires per-filing storage.');
-  const root = options.filename ?? `${name.replaceAll('/', '_')}${options.year ? `-${options.year}` : ''}`;
+  const root = options.filename ?? `${name.replaceAll('/', '_')}${period ? `-${period.replace('/', '-')}` : ''}`;
   const fs = is_node() && !options.write_file ? await node_module<typeof import('node:fs/promises')>('node:fs/promises') : undefined;
   const path = fs ? await node_module<typeof import('node:path')>('node:path') : undefined;
   if (fs) await fs.mkdir(root, { recursive: true });
@@ -97,8 +103,9 @@ export async function download_partitioned(dataset: string, options: DownloadOpt
   const { normalize_accessions } = await import('./utils.js');
   const accessions = normalize_accessions(options.accession);
   const dates = listing ? delta_dates(listing.as_of, new Date()) : [last_delta_date(new Date()).toISOString().slice(0, 10)];
-  const keys = mode === 'daily' ? new Set<string>() : await candidates(table, dates, accessions, options);
-  const selected = [...keys].filter(key => options.year === undefined || key_month(key).startsWith(String(options.year)));
+  const selected_dates = period ? dates.filter(date => date.replaceAll('-', '/').startsWith(period + '/')) : dates;
+  const keys = mode === 'daily' || (!accessions && !selected_dates.length) ? new Set<string>() : await candidates(table, selected_dates, accessions, options);
+  const selected = [...keys].filter(key => !period || (key_month(key) + '/').startsWith(period + '/'));
   const object_keys: string[] = [];
   for await (const result of parallel(selected, options.max_workers ?? 4, async key => {
     const link = await delta_link(key, options); if (!link) return;
@@ -157,7 +164,7 @@ export async function download_partitioned(dataset: string, options: DownloadOpt
       if (!m.isDirectory() || !/^(0[1-9]|1[0-2])$/.test(m.name)) continue;
       for (const file of await fs.readdir(`${root}/${y.name}/${m.name}`)) {
         const relative = `${y.name}/${m.name}/${file}`;
-        if (!file_pattern.test(relative)) continue;
+        if (!file_pattern.test(relative) || (period && !relative.startsWith(period + '/'))) continue;
         const output = await target(relative);
         if (!files.has(output)) await fs.unlink(output);
       }
